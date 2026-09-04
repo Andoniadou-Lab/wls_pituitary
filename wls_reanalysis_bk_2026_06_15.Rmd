@@ -1,0 +1,801 @@
+---
+title: "Wls analysis"
+author: "Bence Kover"
+date: "2026-06-09"
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# imports
+```{r}
+library(Seurat)
+```
+
+# loading AP-only seurat object
+
+```{r}
+pit_only <- "/Users/k23030440/Library/CloudStorage/OneDrive-King\'sCollegeLondon/PhD/Year_three/wls/E14_Pit_renamed.rds"
+save_dir <- "/Users/k23030440/Library/CloudStorage/OneDrive-King'sCollegeLondon/PhD/Year_three/wls/from_mac_mini/to_share"
+
+pit_only_obj= readRDS(pit_only)
+pit_only_obj = UpdateSeuratObject(pit_only_obj)
+pit_only_obj
+DimPlot(pit_only_obj, reduction = "umap")
+```
+
+#Renaming cell types for updated nomenclature
+
+```{r}
+# 1. Assign current Idents to the metadata column
+pit_only_obj$celltype <- Idents(pit_only_obj)
+Idents(pit_only_obj) <- "celltype"
+
+# 2. Rename the identities (This part works perfectly)
+pit_only_obj <- RenameIdents(
+  pit_only_obj,
+  "Tpit Progenitors"     = "Tbx19+ progenitors",
+  "Sox2+Pit1+ cells 1"   = "Sox2+Pou1f1+ cells", 
+  "Sox2+Pit1+ cells 2"   = "Sox2+Pou1f1+ cells",
+  "Pit1 Progenitors"     = "Pou1f1+ progenitors",
+  "Sf1 Progenitors"      = "Nr5a1+ progenitors",
+  "Sf1/Tpit cells"       = "Nr5a1+/Tbx19+ cells"
+)
+
+# 3. Save the new renamed Idents back to the metadata safely as characters first
+# This breaks any faulty factor behavior
+pit_only_obj$celltype <- as.character(Idents(pit_only_obj))
+
+# 4 & 5. Reorder alphabetically and sync safely in one step
+# We sort the unique names and pass them to the 'levels' argument
+alphabetical_levels <- sort(unique(pit_only_obj$celltype))
+
+# Re-factor the metadata column safely
+pit_only_obj$celltype <- factor(pit_only_obj$celltype, levels = alphabetical_levels)
+
+# Set the active Idents using this safely ordered factor
+Idents(pit_only_obj) <- pit_only_obj$celltype
+
+```
+
+# Plotting Mki67, Ccne1, and Cdkn1c
+```{r}
+genes <- c("Mki67", "Ccne1", "Cdkn1c")
+
+library(patchwork)
+library(ggplot2)
+library(ggplot2)
+library(svglite)
+
+groups <- levels(factor(pit_only_obj$group))
+
+rows <- lapply(genes, function(g) {
+  panels <- lapply(seq_along(groups), function(i) {
+    pl <- FeaturePlot(
+      pit_only_obj, 
+      features = g,
+      cells = colnames(pit_only_obj)[pit_only_obj$group == groups[i]],
+      cols = c("lightgrey", "red"), 
+      order = FALSE,
+      alpha = 0.5,
+      pt.size = 0.1
+    ) &
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+    
+    if (i < length(groups)) pl <- pl & NoLegend()
+    pl
+  })
+  wrap_plots(panels, nrow = 1)
+})
+
+
+
+plot <- wrap_plots(rows, ncol = 1)
+
+ggsave(file.path(save_dir, "ki67_ccne1_cdkn1c.png"),
+         plot, width = 6, height = 10, dpi = 600, bg = "white")
+
+
+ggsave(
+  file.path(save_dir, "ki67_ccne1_cdkn1c.svg"),
+  plot,
+  device = "svg",
+  width = 6,
+  height = 10,
+  bg = "white"
+)
+
+plot
+```
+
+
+
+
+# Plotting cell cycle, genotype and cluster identities side by side
+```{r}
+
+s.genes   <- stringr::str_to_title(cc.genes.updated.2019$s.genes)
+g2m.genes <- stringr::str_to_title(cc.genes.updated.2019$g2m.genes)
+
+pit_only_obj <- CellCycleScoring(pit_only_obj,
+                                 s.features   = s.genes,
+                                 g2m.features = g2m.genes,
+                                 set.ident    = FALSE)
+
+p1 <- DimPlot(pit_only_obj, group.by = "Phase",
+              cols = c(G1 = "green", G2M = "orange", S = "purple"),
+              pt.size = 0.1) +
+  ggtitle("Cell cycle phase") &
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+
+p2 <- DimPlot(pit_only_obj, group.by = "group", label = FALSE,
+              pt.size = 0.1) +
+  ggtitle("Genotype") &
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+
+p3 <- DimPlot(pit_only_obj, group.by = "celltype", label = FALSE,
+              pt.size = 0.1) +
+  ggtitle("Cell types") &
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+
+
+p1$layers[[1]]$aes_params$alpha <- 0.5
+p2$layers[[1]]$aes_params$alpha <- 1
+p3$layers[[1]]$aes_params$alpha <- 1
+
+plot <- p1 + p2 + p3
+
+
+ggsave(file.path(save_dir, "cellcycle_genotype_celltype.png"),
+         plot, width = 11, height = 4, dpi = 600, bg = "white")
+ggsave(
+  file.path(save_dir, "cellcycle_genotype_celltype.svg"),
+  plot,
+  device = "svg",
+  width = 11,
+  height = 4,
+  bg = "white"
+)
+plot
+```
+
+
+# Compare the "Sox2+Pou1f1+ cells" (ctrl) vs "Quiescent Sox2+ cells" (mut)
+
+```{r}
+
+#DE between mutant quiescent Sox2+ cells and control Sox2+Pou1f1+ cells
+
+Idents(pit_only_obj) <- "celltype"
+pit_only_obj$celltype_group <- paste0(as.character(pit_only_obj$celltype), "_", pit_only_obj$group)
+Idents(pit_only_obj) <- "celltype_group"
+
+id_mut  <- "Quiescent Sox2+ cells_Mutant"
+id_ctrl <- "Sox2+Pou1f1+ cells_Control"
+
+table(pit_only_obj$celltype_group)[c(id_mut, id_ctrl)]
+
+quiescent_markers <- FindMarkers(
+  object = pit_only_obj,
+  ident.1 = id_mut,
+  ident.2 = id_ctrl,
+  test.use = "wilcox",
+  min.pct = 0.1,
+  logfc.threshold = 0.1
+)
+
+write.csv(quiescent_markers,
+          file.path(save_dir, "tables/Supplementary_table_5.csv"),
+          row.names = TRUE)
+
+head(quiescent_markers, 20)
+
+```
+
+
+# Plotting "Wnt4","Wnt5a","Fzd3"
+```{r}
+genes <- c("Wnt4","Wnt5a")
+
+library(patchwork)
+library(ggplot2)
+library(ggplot2)
+library(svglite)
+
+groups <- levels(factor(pit_only_obj$group))
+
+rows <- lapply(genes, function(g) {
+  panels <- lapply(seq_along(groups), function(i) {
+    pl <- FeaturePlot(
+      pit_only_obj, 
+      features = g,
+      cells = colnames(pit_only_obj)[pit_only_obj$group == groups[i]],
+      cols = c("lightgrey", "red"), 
+      order = FALSE,
+      pt.size = 0.2
+    ) &
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+    
+    if (i < length(groups)) pl <- pl & NoLegend()
+    pl
+  })
+  wrap_plots(panels, nrow = 1)
+})
+
+
+
+plot <- wrap_plots(rows, ncol = 1)
+
+ggsave(file.path(save_dir, "wnt4_wnt5a_fzd3.png"),
+         plot, width = 6, height = 10, dpi = 600, bg = "white")
+
+
+ggsave(
+  file.path(save_dir, "wnt4_wnt5a.svg"),
+  plot,
+  device = "svg",
+  width = 6,
+  height = 6.5,
+  bg = "white"
+)
+
+plot
+```
+
+
+#Stacked violinplot of crucial AP marker genes
+```{r}
+# 1. Ensure your cell types are set as the primary identity
+Idents(pit_only_obj) <- "celltype"
+
+# 2. Define your gene list
+genes_to_plot <- c("Sox2", "Sox9", "Wls", "Prop1", "Pou1f1", "Tbx19", "Nr5a1", "Mki67", "Lef1", "Axin2")
+
+# 3. Generate the cleanly stacked Violin Plot
+plot <- VlnPlot(
+  object = pit_only_obj,
+  features = genes_to_plot,
+  stack = TRUE,         #
+  flip = TRUE,
+  split.by = "group",   #
+  split.plot = FALSE
+)
+
+
+plot <- plot +
+  theme(
+    plot.margin = margin(
+      t = 5.5,
+      r = 5.5,
+      b = 5.5,
+      l = 20
+    )
+  )
+
+plot
+
+ggsave(file.path(save_dir, "vln_plot_markers.png"),
+         plot, width = 8, height = 5, dpi = 600, bg = "white")
+ggsave(
+  file.path(save_dir, "vln_plot_markers.svg"),
+  plot,
+  device = "svg",
+  width = 8,
+  height = 5,
+  bg = "white"
+)
+
+
+
+
+```
+Dotplot of mutant vs control across cell types for genes of interest
+```{r}
+
+genes_to_plot <- c("Sox2", "Sox9", "Prop1", "Pou1f1", "Cga", "Nr5a1","Lhb","Fshb", "Tbx19", "Pomc", "Tshb", "Gata2", "Mki67","Pcna")
+
+# 1. Let Seurat handle the combination safely (bypasses risky manual paste/factor steps)
+pit_only_obj <- SetIdent(pit_only_obj, value = "celltype")
+pit_only_obj$celltype_group <- paste0(Idents(pit_only_obj), "_", pit_only_obj$group)
+
+# Set this new column as the active identity
+Idents(pit_only_obj) <- "celltype_group"
+
+# 2. Generate the exact alphabetical, interspersed order you want
+unique_celltypes <- sort(unique(as.character(pit_only_obj$celltype)))
+unique_groups    <- sort(unique(as.character(pit_only_obj$group))) # e.g., Control, Treatment
+
+interspersed_levels <- c(t(outer(unique_celltypes, unique_groups, paste, sep = "_")))
+
+# Filter out any combinations that don't actually exist in your data to prevent errors
+existing_levels <- interspersed_levels[interspersed_levels %in% unique(pit_only_obj$celltype_group)]
+
+# 3. Apply the sorted levels directly to the active Idents factor
+# This rearranges ONLY the plotting order without changing the cell labels
+Idents(pit_only_obj) <- factor(Idents(pit_only_obj), levels = existing_levels)
+
+
+
+# 4. Plot and Save
+plot <- DotPlot(
+  object = pit_only_obj,
+  features = genes_to_plot,
+  cols = c("lightgrey", "red")
+) + 
+  RotatedAxis()
+
+ggsave(file.path(save_dir, "dotplot_markers.png"), plot, width = 8, height = 5, dpi = 600, bg = "white")
+ggsave(file.path(save_dir, "dotplot_markers.svg"), plot, device = "svg", width = 8, height = 5, bg = "white")
+
+plot
+
+```
+```{r}
+#print all genes with Fzd, Wnt, Rspo, Lgr in name
+print(sort(rownames(pit_only_obj)[grep("Fzd|Wnt|Rspo|Lgr", rownames(pit_only_obj))]))
+
+
+```
+
+```{r}
+genes_to_plot <- c(
+  "Fzd1","Fzd2","Fzd3","Fzd4","Fzd5","Fzd6","Fzd7","Fzd8","Fzd9","Fzd10",
+  "Wnt2b","Wnt3","Wnt4","Wnt5a","Wnt5b","Wnt6","Wnt7b","Wnt8b","Wnt9a","Wnt9b","Wnt11","Wnt16",
+  "Rspo1","Rspo2","Rspo3","Lgr4","Lgr5","Lgr6","Lrp5","Lrp6","Znrf3","Rnf43","Lef1", "Axin2","Tbx3",
+  "Jun", "Myc","Tcf7","Tcf7l1","Tcf7l2","Wls","Porcn","Ctnnb1")
+  
+# 1. Let Seurat handle the combination safely (bypasses risky manual paste/factor steps)
+pit_only_obj <- SetIdent(pit_only_obj, value = "celltype")
+pit_only_obj$celltype_group <- paste0(Idents(pit_only_obj), "_", pit_only_obj$group)
+
+# Set this new column as the active identity
+Idents(pit_only_obj) <- "celltype_group"
+
+# 2. Generate the exact alphabetical, interspersed order you want
+unique_celltypes <- sort(unique(as.character(pit_only_obj$celltype)))
+unique_groups    <- sort(unique(as.character(pit_only_obj$group))) # e.g., Control, Treatment
+
+interspersed_levels <- c(t(outer(unique_celltypes, unique_groups, paste, sep = "_")))
+
+# Filter out any combinations that don't actually exist in your data to prevent errors
+existing_levels <- interspersed_levels[interspersed_levels %in% unique(pit_only_obj$celltype_group)]
+
+# 3. Apply the sorted levels directly to the active Idents factor
+# This rearranges ONLY the plotting order without changing the cell labels
+Idents(pit_only_obj) <- factor(Idents(pit_only_obj), levels = existing_levels)
+
+
+
+# 4. Plot and Save
+plot <- DotPlot(
+  object = pit_only_obj,
+  features = genes_to_plot
+) +
+  scale_color_viridis_c(option = "viridis") +
+  RotatedAxis()
+
+ggsave(file.path(save_dir, "dotplot_markers_wnt.png"), plot, width = 14, height = 5, dpi = 600, bg = "white")
+ggsave(file.path(save_dir, "dotplot_markers_wnt.svg"), plot, device = "svg", width = 14, height = 5, bg = "white")
+
+plot
+
+
+```
+
+
+#Plotting changing cell proportions across clusters between control and mutant
+```{r}
+
+library(dplyr)
+library(ggplot2)
+library(scales)
+
+# 1. Ensure identities are set and extract exact Seurat colors
+Idents(pit_only_obj) <- "celltype"
+num_clusters <- length(unique(Idents(pit_only_obj)))
+seurat_colors <- hue_pal()(num_clusters)
+names(seurat_colors) <- levels(Idents(pit_only_obj))
+
+# 2. Calculate Log2 Fold Change in Proportions
+fc_data <- pit_only_obj@meta.data %>%
+  # Count cells per celltype per group
+  group_by(group, celltype) %>%
+  tally() %>%
+  # Calculate proportion of cells within each experimental group
+  group_by(group) %>%
+  mutate(proportion = n / sum(n)) %>% 
+  ungroup() %>%
+  # Pivot data to get Control and Mutant proportions side-by-side
+  dplyr::select(group, celltype, proportion) %>%
+  tidyr::pivot_wider(names_from = group, values_from = proportion, values_fill = 0) %>%
+  # Calculate Log2 Fold Change (adding a small epsilon to avoid division by zero if needed)
+  mutate(
+    log2fc = log2((Mutant + 1e-5) / (Control + 1e-5))
+  )
+
+# 3. Create the Log2FC Barplot
+plot<- ggplot(fc_data, aes(x = celltype, y = log2fc, fill = celltype)) +
+  geom_bar(stat = "identity", color = "black", width = 0.7) +
+  scale_fill_manual(values = seurat_colors) + # Uses the extracted Seurat colors
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") + # Baseline
+  theme_minimal() +
+  labs(
+    title = "Shift in Cell Type Abundance (Mutant vs Control)",
+    x = "Cell Type",
+    y = "Log2 Fold Change in Proportion",
+    fill = "Cell Type"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 11),
+    axis.text.y = element_text(size = 11),
+    axis.title = element_text(size = 13, face = "bold"),
+    legend.position = "none" # Hidden because the X-axis already names the clusters
+  )
+
+
+ggsave(file.path(save_dir, "barplot_changing_abundance.png"),
+         plot, width = 8, height = 5, dpi = 600, bg = "white")
+ggsave(
+  file.path(save_dir, "barplot_changing_abundance.svg"),
+  plot,
+  device = "svg",
+  width = 8,
+  height = 5,
+  bg = "white"
+)
+
+plot
+
+```
+
+#Rather than a volcano plot with astronomical significance, we generate a dotplot showing the top results
+
+```{r}
+
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+
+# 1. Set the active identity to your experimental groups
+Idents(pit_only_obj) <- "group"
+
+# 2. Run Wilcoxon rank-sum test between Mutant and WT
+# (Assumes your wild-type group metadata string is exactly "WT" — adjust if it is "Control")
+mutant_markers <- FindMarkers(
+  object = pit_only_obj,
+  ident.1 = "Mutant",
+  ident.2 = "Control",          # Change to "Control" if your WT group is labeled that way
+  test.use = "wilcox",
+  min.pct = 0.1,           # Expressed in at least 10% of cells in either group
+  logfc.threshold = 0.1    # Evaluate even subtle changes
+)
+
+
+write.csv(mutant_markers, file.path(save_dir, "/tables/Supplementary_table_3.csv"), row.names = TRUE)
+
+# 3. Extract Top 10 UP and Top 10 DOWN genes
+# Filter for significant genes first (p_val_adj < 0.05)
+sig_markers <- mutant_markers %>% 
+  filter(p_val_adj < 0.05)
+
+top10_up <- sig_markers %>% 
+  filter(avg_log2FC > 0) %>% 
+  slice_min(order_by =  p_val_adj, n = 10) %>% 
+  rownames()
+
+top10_down <- sig_markers %>% 
+  filter(avg_log2FC < 0) %>% 
+  slice_min(order_by = p_val_adj, n = 10) %>% 
+  rownames()
+
+# Combine them into a single 20-gene vector
+genes_to_plot <- c(top10_up, top10_down)
+
+# 4. Generate the DotPlot grouped by group (WT vs Mutant)
+plot<- DotPlot(
+  object = pit_only_obj,
+  features = genes_to_plot,
+  cols = c("lightgrey", "red") # Classic gray-to-red expression gradient
+) + 
+  RotatedAxis() + 
+  labs(
+    title = "Top 10 Up- and Downregulated Genes (Mutant vs WT)",
+    x = "Genes",
+    y = "Condition"
+  )
+
+
+
+ggsave(file.path(save_dir, "dotplot_degs.png"),
+         plot, width = 8, height = 4, dpi = 600, bg = "white")
+ggsave(
+  file.path(save_dir, "dotplot_degs.svg"),
+  plot,
+  device = "svg",
+  width = 8,
+  height = 4,
+  bg = "white"
+)
+
+plot
+```
+
+# But also generating a volcano plot
+```{r}
+library(ggplot2)
+library(dplyr)
+library(ggrepel)
+library(tibble)
+
+ctrl_col <- "#F1746C"   # Control (left)
+mut_col  <- "#1B7B7A"   # Mutant  (right)
+ns_col   <- "grey80"
+
+fc_cut <- 0.1
+p_cut  <- 0.05
+x_min  <- -11           # left axis bound
+x_max  <-  13           # right axis bound
+
+res <- mutant_markers %>%
+  rownames_to_column("gene") %>%
+  mutate(
+    p_adj_plot = ifelse(p_val_adj == 0,
+                        min(p_val_adj[p_val_adj > 0], na.rm = TRUE) / 10,
+                        p_val_adj),
+    negLog10P  = -log10(p_adj_plot),
+    direction  = case_when(
+      p_val_adj < p_cut & avg_log2FC >=  fc_cut ~ "Up in Mutant",
+      p_val_adj < p_cut & avg_log2FC <= -fc_cut ~ "Up in Control",
+      TRUE                                      ~ "Not significant"
+    ),
+    direction = factor(direction,
+                       levels = c("Up in Control", "Not significant", "Up in Mutant")),
+    # clamp anything outside the axis bounds to the edge, and flag it
+    x_plot    = pmin(pmax(avg_log2FC, x_min), x_max),
+    clamped   = avg_log2FC < x_min | avg_log2FC > x_max
+  )
+
+if (any(res$clamped)) {
+  message(sum(res$clamped), " gene(s) fall outside [", x_min, ", ", x_max,
+          "] and are drawn at the axis edge as triangles.")
+}
+
+top_lab <- res %>%
+  filter(direction != "Not significant") %>%
+  group_by(direction) %>%
+  arrange(p_val_adj, desc(abs(avg_log2FC)), .by_group = TRUE) %>%
+  slice_head(n = 10) %>%
+  ungroup()
+
+lab_left  <- filter(top_lab, direction == "Up in Control")
+lab_right <- filter(top_lab, direction == "Up in Mutant")
+
+volcano <- ggplot(res, aes(x_plot, negLog10P)) +
+  geom_vline(xintercept = c(-fc_cut, fc_cut), linetype = "dashed",
+             colour = "grey60", linewidth = 0.3) +
+  geom_hline(yintercept = -log10(p_cut), linetype = "dashed",
+             colour = "grey60", linewidth = 0.3) +
+  geom_point(aes(fill = direction, shape = clamped),
+             size = 2, colour = "grey25", stroke = 0.2, alpha = 0.85) +
+  scale_shape_manual(values = c(`FALSE` = 21, `TRUE` = 24), guide = "none") +
+    scale_fill_manual(
+    values = c("Up in Control"   = ctrl_col,
+               "Not significant" = ns_col,
+               "Up in Mutant"    = mut_col),
+    name = NULL,
+    guide = guide_legend(
+      override.aes = list(shape = 21, alpha = 1, size = 4,
+                          colour = "grey25", stroke = 0.4)
+    )
+  ) +
+
+  # ---- left labels: fenced inside [-11, -fc_cut] ----
+  geom_text_repel(
+    data = lab_left, aes(label = gene),
+    colour = ctrl_col, size = 3,
+    xlim = c(x_min, -fc_cut),
+    nudge_x = -0.35, hjust = 1,
+    box.padding = 0.35, point.padding = 0.2,
+    min.segment.length = 0, segment.size = 0.25, segment.colour = "grey50",
+    max.overlaps = Inf, seed = 42
+  ) +
+
+  # ---- right labels: fenced inside [fc_cut, 13] ----
+  geom_text_repel(
+    data = lab_right, aes(label = gene),
+    colour = mut_col, size = 3,
+    xlim = c(fc_cut, x_max),
+    nudge_x = 0.35, hjust = 0,
+    box.padding = 0.35, point.padding = 0.2,
+    min.segment.length = 0, segment.size = 0.25, segment.colour = "grey50",
+    max.overlaps = Inf, seed = 42
+  ) +
+
+  scale_x_continuous(breaks = seq(-10, 12, by = 2),
+                     expand = expansion(mult = 0)) +
+  coord_cartesian(xlim = c(x_min, x_max)) +
+  labs(
+    title = "Mutant vs Control (AP cells)",
+    subtitle = paste0("|log2FC| > ", fc_cut, ", adj. p < ", p_cut),
+    x = expression(log[2]~"fold change"),
+    y = expression(-log[10]~"(adjusted p-value)")
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "plain"),
+    axis.text  = element_text(colour = "black"),
+    axis.title = element_text(colour = "black"),
+  plot.margin = margin(t = 8, r = 25, b = 8, l = 25)   # <- added
+)
+  
+ggsave(file.path(save_dir, "volcano_mutant_vs_control.png"),
+       volcano, width = 4.5, height = 4, dpi = 600, bg = "white")
+ggsave(file.path(save_dir, "volcano_mutant_vs_control.svg"),
+       volcano, device = "svg", width = 4.5, height = 4, bg = "white")
+
+volcano
+
+```
+
+```{r}
+#featureplot pou1f1
+FeaturePlot(pit_only_obj, features = "Xist", split.by="group", cols = c("lightgrey", "red"), order = TRUE, pt.size = 0.1)
+```
+
+
+```{r}
+#also findmarkers for each ident between the two groups and save in table
+
+# Find DE genes between Mutant and Control within each cell identity
+# Assumes:
+#   - group = "Mutant" / "Control"
+#   - celltype = the identity/cell-type column
+# Change "celltype" below to your actual metadata column.
+
+celltype_col <- "celltype"
+
+# Get all cell identities
+cell_idents <- unique(pit_only_obj[[celltype_col]][, 1])
+
+# Store results
+all_celltype_markers <- list()
+
+for (celltype in cell_idents) {
+  
+  message("Running DE for: ", celltype)
+  
+  # Subset to this cell identity
+  cells_this_type <- rownames(
+    pit_only_obj@meta.data[
+      pit_only_obj@meta.data[[celltype_col]] == celltype,
+      ,
+      drop = FALSE
+    ]
+  )
+  
+  celltype_obj <- subset(
+    pit_only_obj,
+    cells = cells_this_type
+  )
+  
+  # Make sure group is the active identity
+  Idents(celltype_obj) <- "group"
+  
+  # Check that both groups are present
+  groups_present <- levels(Idents(celltype_obj))
+  
+  if (!all(c("Mutant", "Control") %in% groups_present)) {
+    message("Skipping ", celltype, " - one or both groups are missing")
+    next
+  }
+  
+  # Run DE
+  markers <- FindMarkers(
+    object = celltype_obj,
+    ident.1 = "Mutant",
+    ident.2 = "Control",
+    test.use = "wilcox",
+    min.pct = 0.1,
+    logfc.threshold = 0.1
+  )
+  
+  # Add useful annotation columns
+  markers$gene <- rownames(markers)
+  markers$celltype <- celltype
+  
+  # Store
+  all_celltype_markers[[celltype]] <- markers
+}
+
+# Combine all cell-type DE results into one table
+all_celltype_markers_df <- bind_rows(all_celltype_markers)
+
+# Reorder columns
+all_celltype_markers_df <- all_celltype_markers_df %>%
+  select(
+    celltype,
+    gene,
+    everything()
+  )
+
+# Save combined table
+write.csv(
+  all_celltype_markers_df,
+  file.path(save_dir, "tables/Supplementary_table_4.csv"),
+  row.names = FALSE
+)
+
+```
+
+
+
+Making a violinplot of cell cycle genes
+```{r}
+
+# 1. Ensure your cell types are set as the primary identity
+Idents(pit_only_obj) <- "celltype"
+
+# 2. Define your gene list
+genes_to_plot <- c("Cdkn1c","Ccnd1","Cdk4","Ccne1","Cdk2","Ccna1","Ccny", "Cdk14", "Cdk1")
+
+# 3. Generate the cleanly stacked Violin Plot
+plot<- VlnPlot(
+  object = pit_only_obj,
+  features = genes_to_plot,
+  stack = TRUE,         #
+  flip = TRUE,
+  split.by = "group",   #
+  split.plot = FALSE
+)
+
+plot <- plot +
+  theme(
+    plot.margin = margin(
+      t = 5.5,
+      r = 5.5,
+      b = 5.5,
+      l = 20
+    )
+  )
+
+ggsave(file.path(save_dir, "vln_cell_cycle.png"),
+         plot, width = 8, height = 5, dpi = 600, bg = "white")
+ggsave(
+  file.path(save_dir, "vln_cell_cycle.svg"),
+  plot,
+  device = "svg",
+  width = 8,
+  height = 5,
+  bg = "white"
+)
+
+plot
+
+```
+
+
+
